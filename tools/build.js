@@ -549,13 +549,19 @@ function crumbsHtml(desc, cls) {
   return `<nav class="crumbs" aria-label="現在地">${parts.join('<span class="sep" aria-hidden="true">/</span>')}</nav>\n  `;
 }
 
-function relatedHtml(desc, siblings, tagsOf) {
+function relatedHtml(desc, siblings, tagsOf, older) {
   const mine = tagsOf(desc.relPath);
   const scored = siblings
     .filter(s => s.relPath !== desc.relPath)
     .map(s => ({ s, shared: mine.filter(t => tagsOf(s.relPath).includes(t)).length, date: seo.isoDate(s.metaLine) || '' }))
     .sort((a, b) => b.shared - a.shared || (a.date < b.date ? 1 : -1))
     .slice(0, RELATED_MAX);
+  /* 最後の1枠は、サイト全体で日付が1つ前の記事に充てる。タグの重なりだけで選ぶと
+     どこからも選ばれない記事が出て、一覧からの1本しか被リンクが無くなる（2026-12-14 Ahrefs）。 */
+  if (older && !scored.some(x => x.s.relPath === older.relPath)) {
+    if (scored.length >= RELATED_MAX) scored.pop();
+    scored.push({ s: older, shared: 0, date: seo.isoDate(older.metaLine) || '' });
+  }
   if (!scored.length) return '';
   const here = path.posix.dirname(desc.relPath);
   const items = scored.map(({ s, date }) => {
@@ -607,8 +613,23 @@ function finish(posts) {
 
     if (cls.kind === 'article') {
       html = html.replace(/<main class="wrap article">\s*/, m => m + crumbsHtml(desc, cls));
-      const siblings = pages.filter(p => p.cls.kind === 'article' && p.cls.section === cls.section).map(p => p.desc);
-      const block = relatedHtml(desc, siblings, tagsOf);
+      let siblings = pages.filter(p => p.cls.kind === 'article' && p.cls.section === cls.section).map(p => p.desc);
+      /* 同じカテゴリに記事が足りないと関連記事が空になり、その記事は一覧からの1本しか
+         被リンクを持たない（2026-12-14 Ahrefs）。足りないときはカテゴリをまたいで選ぶ。 */
+      /* 逆に、記事の少ないカテゴリの記事は他カテゴリの関連記事の候補にも入れる（タグの重なりで選ばれる）。 */
+      const articles = pages.filter(p => p.cls.kind === 'article');
+      const count = sec => articles.filter(p => p.cls.section === sec).length;
+      if (siblings.length <= RELATED_MAX) {
+        siblings = articles.map(p => p.desc);
+      } else {
+        siblings = siblings.concat(articles.filter(p => p.cls.section !== cls.section && count(p.cls.section) <= RELATED_MAX).map(p => p.desc));
+      }
+      const byDate = articles
+        .map(p => ({ d: p.desc, date: seo.isoDate(p.desc.metaLine) || '' }))
+        .sort((a, b) => (a.date === b.date ? (a.d.relPath < b.d.relPath ? 1 : -1) : (a.date < b.date ? 1 : -1)));
+      const i = byDate.findIndex(x => x.d.relPath === desc.relPath);
+      const older = i >= 0 && i + 1 < byDate.length ? byDate[i + 1].d : null;
+      const block = relatedHtml(desc, siblings, tagsOf, older);
       if (block) html = html.replace('<p class="backlink">', block + '<p class="backlink">');
     }
 
